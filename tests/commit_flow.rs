@@ -182,7 +182,7 @@ fn rejects_existing_hook_without_overwriting_it() {
 }
 
 #[test]
-fn checks_github_release_with_configured_repository() {
+fn checks_github_head_commit_with_configured_repository() {
     let path = fixture();
     let config_home = path.join("config-home");
     let model = path.join("model.llamafile");
@@ -198,17 +198,18 @@ fn checks_github_release_with_configured_repository() {
     assert!(result.status.success());
     let tools = path.join("tools");
     fs::create_dir(&tools).unwrap();
-    let curl = tools.join("curl");
+    let git = tools.join("git");
     fs::write(
-        &curl,
-        "#!/bin/sh\nprintf 'https://github.com/andre/commit-ai/releases/tag/v9.2.1'",
+        &git,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TEST_GIT_LOG\"\nprintf '0123456789abcdef0123456789abcdef01234567\\tHEAD\\n'",
     )
     .unwrap();
-    let status = Command::new("chmod").arg("+x").arg(&curl).status().unwrap();
+    let status = Command::new("chmod").arg("+x").arg(&git).status().unwrap();
     assert!(status.success());
     let current_path = std::env::var("PATH").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
         .env("XDG_CONFIG_HOME", &config_home)
+        .env("TEST_GIT_LOG", path.join("git-call.txt"))
         .env("PATH", format!("{}:{current_path}", tools.display()))
         .args(["update", "check"])
         .current_dir(&path)
@@ -222,8 +223,10 @@ fn checks_github_release_with_configured_repository() {
     assert!(
         String::from_utf8(result.stdout)
             .unwrap()
-            .contains("Update available: v9.2.1")
+            .contains("0123456789abcdef0123456789abcdef01234567")
     );
+    let call = fs::read_to_string(path.join("git-call.txt")).unwrap();
+    assert!(call.contains("https://github.com/andre/commit-ai.git HEAD"));
     fs::remove_dir_all(path).unwrap();
 }
 

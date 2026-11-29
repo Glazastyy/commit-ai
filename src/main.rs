@@ -380,16 +380,34 @@ fn config_command(args: &[String]) -> Result<()> {
     save_config(&config)
 }
 
-fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
-    let value = value.strip_prefix('v').unwrap_or(value);
-    let mut parts = value.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
+fn parse_remote_head(output: &[u8]) -> Result<String> {
+    let output = std::str::from_utf8(output)?;
+    let mut lines = output.lines();
+    let (commit, reference) = lines
+        .next()
+        .ok_or("GitHub returned no HEAD commit")?
+        .split_once('\t')
+        .ok_or("invalid Git HEAD response")?;
+    if lines.next().is_some()
+        || reference != "HEAD"
+        || ![40, 64].contains(&commit.len())
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("invalid Git HEAD response".into());
     }
-    Some((major, minor, patch))
+    Ok(commit.to_ascii_lowercase())
+}
+
+fn update_status(installed: &str, remote: &str) -> String {
+    if installed == "unknown" {
+        format!(
+            "Installed commit unknown; latest GitHub commit: {remote}. Reinstall from GitHub to enable comparison."
+        )
+    } else if installed == remote {
+        format!("Up to date at commit {remote}")
+    } else {
+        format!("Update available: {remote} (installed: {installed})")
+    }
 }
 
 fn update_command(args: &[String]) -> Result<()> {
@@ -399,38 +417,14 @@ fn update_command(args: &[String]) -> Result<()> {
     let repo = load_config()?
         .github_repo
         .ok_or("configure github-repo before checking updates")?;
-    let prefix = format!("https://github.com/{repo}/releases/tag/");
-    let url = format!("https://github.com/{repo}/releases/latest");
-    let mut command = Command::new("curl");
-    command.args([
-        "--proto",
-        "=https",
-        "--max-redirs",
-        "3",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--max-time",
-        "10",
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{url_effective}",
-        &url,
-    ]);
-    let output = run_limited(command, 1024, Duration::from_secs(12))?;
-    let final_url = String::from_utf8(output)?;
-    let tag = final_url
-        .strip_prefix(&prefix)
-        .ok_or("GitHub did not return a latest release tag")?;
-    let latest = parse_version(tag).ok_or("latest release tag is not a stable semantic version")?;
-    let current = parse_version(env!("CARGO_PKG_VERSION")).ok_or("invalid application version")?;
-    if latest > current {
-        println!("Update available: {tag} ({prefix}{tag})");
-    } else {
-        println!("Up to date: {}", env!("CARGO_PKG_VERSION"));
-    }
+    let url = format!("https://github.com/{repo}.git");
+    let mut command = Command::new("git");
+    command.args(["ls-remote", "--exit-code", &url, "HEAD"]);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    let output = run_limited(command, 1024, Duration::from_secs(15))?;
+    let remote = parse_remote_head(&output)?;
+    let installed = option_env!("COMMIT_AI_BUILD_COMMIT").unwrap_or("unknown");
+    println!("{}", update_status(installed, &remote));
     Ok(())
 }
 
@@ -839,7 +833,9 @@ fn run_limited(mut command: Command, limit: usize, timeout: Duration) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{MODEL_CATALOG, parse_version, select_model, valid_repo, validate_message};
+    use super::{
+        MODEL_CATALOG, parse_remote_head, select_model, update_status, valid_repo, validate_message,
+    };
 
     #[test]
     fn accepts_valid_subjects() {
@@ -869,13 +865,33 @@ mod tests {
     }
 
     #[test]
-    fn parses_release_tags_and_rejects_invalid_repositories() {
-        assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!(parse_version("1.2.3"), Some((1, 2, 3)));
-        assert_eq!(parse_version("v1.2.3-rc1"), None);
+    fn rejects_invalid_repositories() {
         assert!(valid_repo("andre/commit-ai"));
         assert!(!valid_repo("andre/../other"));
         assert!(!valid_repo("andre/commit-ai/extra"));
+    }
+
+    #[test]
+    fn parses_only_a_remote_head_commit() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            parse_remote_head(format!("{sha}\tHEAD\n").as_bytes()).unwrap(),
+            sha
+        );
+        assert!(parse_remote_head(format!("{sha}\trefs/tags/v1\n").as_bytes()).is_err());
+        assert!(parse_remote_head(b"not-a-hash\tHEAD\n").is_err());
+        assert!(parse_remote_head(format!("{sha}\tHEAD\n{sha}\tHEAD\n").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn compares_installed_and_remote_commits() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert!(update_status(sha, sha).contains("Up to date"));
+        assert!(
+            update_status("abcdef0123456789abcdef0123456789abcdef01", sha)
+                .contains("Update available")
+        );
+        assert!(update_status("unknown", sha).contains("unknown"));
     }
 
     #[test]

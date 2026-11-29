@@ -67,7 +67,7 @@ commit-ai config set github-repo owner/repository
 commit-ai update check
 ```
 
-Settings live in `~/.config/commit-ai/config` or `$XDG_CONFIG_HOME/commit-ai/config`. `update check` looks for the latest stable release in the configured GitHub repository, which defaults to `Glazastyy/commit-ai`. It reports available updates without installing them.
+Settings live in `~/.config/commit-ai/config` or `$XDG_CONFIG_HOME/commit-ai/config`. `update check` compares the commit built into the installed binary with the default branch's latest commit on GitHub. The repository defaults to `Glazastyy/commit-ai`; no tag or release is needed. It reports available updates without installing them.
 
 The staged diff is limited to 48 KiB, model output to 8 KiB, and inference to 120 seconds. The app does not send diffs to a remote service.
 
