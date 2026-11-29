@@ -599,3 +599,35 @@ fn global_setup_generates_message_during_real_git_commit() {
     fs::remove_dir_all(path).unwrap();
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn generates_with_shell_bootstrapped_llamafile() {
+    let path = fixture();
+    let model = path.join("model.llamafile");
+    fs::write(&model, "printf 'feat: add greeting\\n'\n").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&model)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::write(path.join("greeting.txt"), "hello\n").unwrap();
+    git(&path, &["add", "greeting.txt"]);
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", path.join("config"))
+        .args(["generate", "--llamafile"])
+        .arg(&model)
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap().trim(),
+        "feat: add greeting"
+    );
+    fs::remove_dir_all(path).unwrap();
+}

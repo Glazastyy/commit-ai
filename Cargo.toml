@@ -1,8 +1,9 @@
 [package]
 name = "commit-ai"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
+libc = "0.2.191"
 sha2 = "0.11.2"
 

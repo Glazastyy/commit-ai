@@ -56,6 +56,8 @@ git commit
 
 The hook fills in an empty message for a regular commit. It leaves messages supplied with `-m`, filled templates, merges, squashes, and amends alone. You can review or edit the suggestion in Git's editor. If generation fails, the hook reports the error and leaves the message for you to write.
 
+On Unix systems that reject llamafile's portable executable format, `commit-ai` starts the model through `sh` automatically.
+
 ```sh
 commit-ai generate
 commit-ai config show
