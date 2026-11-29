@@ -54,6 +54,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("hook") => {
+            let explicit_request = is_explicit_request(&args[1..])?;
             let result: Result<()> = (|| {
                 if args.get(1).map(String::as_str) == Some("--llamafile") {
                     let (model, rest) = hook_args(&args[1..])?;
@@ -71,6 +72,16 @@ fn run() -> Result<()> {
                 }
             })();
             if let Err(error) = result {
+                if explicit_request {
+                    let path = if args.get(1).map(String::as_str) == Some("--llamafile") {
+                        args.get(3)
+                    } else {
+                        args.get(1)
+                    }
+                    .ok_or("hook message path is missing")?;
+                    fs::write(path, "")?;
+                    return Err(error);
+                }
                 eprintln!(
                     "commit-ai: generation failed: {error}. Write the commit message manually."
                 );
@@ -84,6 +95,23 @@ fn run() -> Result<()> {
             Err("invalid command".into())
         }
     }
+}
+
+fn is_explicit_request(args: &[String]) -> Result<bool> {
+    let hook_args = if args.first().map(String::as_str) == Some("--llamafile") {
+        args.get(2..).ok_or("invalid hook arguments")?
+    } else {
+        args
+    };
+    if hook_args.get(1).map(String::as_str) != Some("message") {
+        return Ok(false);
+    }
+    let path = hook_args.first().ok_or("hook message path is missing")?;
+    Ok(is_auto_marker(&fs::read_to_string(path)?))
+}
+
+fn is_auto_marker(message: &str) -> bool {
+    message.trim_end_matches(['\r', '\n']) == ":ai"
 }
 
 fn config_path() -> Result<PathBuf> {
@@ -572,7 +600,10 @@ fn install(args: &[String]) -> Result<()> {
 
 fn configured_hook_script(delegate_local: bool) -> Result<String> {
     let binary = env::current_exe()?.canonicalize()?;
-    let mut script = format!("#!/bin/sh\n{} hook \"$@\"\n", shell_quote(&binary)?);
+    let mut script = format!(
+        "#!/bin/sh\n{} hook \"$@\" || exit $?\n",
+        shell_quote(&binary)?
+    );
     if delegate_local {
         script.push_str("hook_dir=\"$(git rev-parse --git-common-dir)/hooks\"\nif [ -x \"$hook_dir/prepare-commit-msg\" ]; then exec \"$hook_dir/prepare-commit-msg\" \"$@\"; fi\n");
     }
@@ -583,7 +614,8 @@ fn configured_hook_script(delegate_local: bool) -> Result<String> {
 fn managed_hook(existing: &str, expected: &str) -> Result<bool> {
     let binary = env::current_exe()?.canonicalize()?;
     let previous = format!("#!/bin/sh\nexec {} hook \"$@\"\n", shell_quote(&binary)?);
-    Ok(existing == expected || existing == previous)
+    let recent = format!("#!/bin/sh\n{} hook \"$@\"\nexit 0\n", shell_quote(&binary)?);
+    Ok(existing == expected || existing == previous || existing == recent)
 }
 
 fn install_configured_hook(hook: PathBuf, delegate_local: bool) -> Result<()> {
@@ -690,17 +722,24 @@ fn fill_message(model: &Path, language: &str, args: &[String]) -> Result<()> {
         return Err("hook message path is missing".into());
     }
     let message_file = Path::new(&args[0]);
-    if args.len() > 1 {
+    let existing = fs::read_to_string(message_file)?;
+    let explicit_request = args.get(1).map(String::as_str) == Some("message")
+        && args.len() == 2
+        && is_auto_marker(&existing);
+    if args.len() > 1 && !explicit_request {
         return Ok(());
     }
-    let existing = fs::read_to_string(message_file)?;
-    if existing
-        .lines()
-        .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    if !explicit_request
+        && existing
+            .lines()
+            .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
     {
         return Ok(());
     }
-    if let Some(message) = generate(model, language)? {
+    if explicit_request {
+        let message = generate(model, language)?.ok_or("no staged changes to describe")?;
+        fs::write(message_file, format!("{message}\n"))?;
+    } else if let Some(message) = generate(model, language)? {
         fs::write(message_file, format!("{message}\n{existing}"))?;
     }
     Ok(())

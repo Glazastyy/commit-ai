@@ -51,10 +51,10 @@ commit-ai setup --llamafile /path/to/model.llamafile --language en
 
 ```sh
 git add file.txt
-git commit
+git commit -m :ai
 ```
 
-The hook fills in an empty message for a regular commit. It leaves messages supplied with `-m`, filled templates, merges, squashes, and amends alone. You can review or edit the suggestion in Git's editor. If generation fails, the hook reports the error and leaves the message for you to write.
+Run `git commit` to review the suggestion in Git's editor. Run `git commit -m :ai` to generate the message and commit without opening the editor. If generation fails in this mode, the commit is aborted. Other messages supplied with `-m` remain unchanged. Filled templates, merges, squashes, and amends also remain unchanged.
 
 On Unix systems that reject llamafile's portable executable format, `commit-ai` starts the model through `sh` automatically.
 

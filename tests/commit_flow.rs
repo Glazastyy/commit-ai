@@ -634,3 +634,141 @@ fn generates_with_shell_bootstrapped_llamafile() {
     );
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn commit_marker_generates_without_opening_editor() {
+    let path = fixture();
+    let config_home = path.join("config-home");
+    let model = path.join("model.llamafile");
+    fs::write(&model, "#!/bin/sh\nprintf 'feat: add greeting\\n'").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&model)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let result = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .args(["setup", "--local", "--llamafile"])
+        .arg(&model)
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    fs::write(path.join("greeting.txt"), "hello\n").unwrap();
+    git(&path, &["add", "greeting.txt"]);
+    let result = hooked(&mut Command::new("git"))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("GIT_EDITOR", "false")
+        .args([
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            ":ai",
+        ])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let message = Command::new("git")
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(message.stdout).unwrap().trim(),
+        "feat: add greeting"
+    );
+    fs::write(path.join("notes.txt"), "manual\n").unwrap();
+    git(&path, &["add", "notes.txt"]);
+    let result = hooked(&mut Command::new("git"))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("GIT_EDITOR", "false")
+        .args([
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "docs: keep manual message",
+        ])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let message = Command::new("git")
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(message.stdout).unwrap().trim(),
+        "docs: keep manual message"
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn commit_marker_aborts_if_model_fails() {
+    let path = fixture();
+    let config_home = path.join("config-home");
+    let model = path.join("model.llamafile");
+    fs::write(&model, "#!/bin/sh\nprintf 'invalid output\\n'").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&model)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let result = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .args(["setup", "--local", "--llamafile"])
+        .arg(&model)
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    fs::write(
+        path.join(".hooks/prepare-commit-msg"),
+        format!(
+            "#!/bin/sh\n'{}' hook \"$@\"\nexit 0\n",
+            env!("CARGO_BIN_EXE_commit-ai")
+        ),
+    )
+    .unwrap();
+    fs::write(path.join("greeting.txt"), "hello\n").unwrap();
+    git(&path, &["add", "greeting.txt"]);
+    let result = hooked(&mut Command::new("git"))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .args([
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            ":ai",
+        ])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let result = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    fs::remove_dir_all(path).unwrap();
+}
