@@ -61,7 +61,7 @@ fn setup_and_later_configuration_select_commit_language() {
     assert!(status.success());
     let result = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
         .env("XDG_CONFIG_HOME", &config_home)
-        .args(["setup", "--llamafile"])
+        .args(["setup", "--local", "--llamafile"])
         .arg(&model)
         .args(["--language", "pt-BR"])
         .current_dir(&path)
@@ -114,7 +114,7 @@ fn setup_and_later_configuration_select_commit_language() {
 fn installs_and_generates_only_for_empty_commit_message() {
     let path = fixture();
     let model = path.join("model.llamafile");
-    fs::write(&model, "#!/bin/sh\nprintf 'feat: add greeting\\n'").unwrap();
+    fs::write(&model, "#!/bin/sh\ncase \"$*\" in *--nothink*) printf 'feat: add greeting\\n';; *) printf 'invalid output\\n';; esac").unwrap();
     let status = Command::new("chmod")
         .arg("+x")
         .arg(&model)
@@ -189,7 +189,7 @@ fn checks_github_release_with_configured_repository() {
     fs::write(&model, "model").unwrap();
     let result = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
         .env("XDG_CONFIG_HOME", &config_home)
-        .args(["setup", "--llamafile"])
+        .args(["setup", "--local", "--llamafile"])
         .arg(&model)
         .args(["--github-repo", "andre/commit-ai"])
         .current_dir(&path)
@@ -233,10 +233,10 @@ fn interactive_setup_accepts_model_language_and_repository() {
     let config_home = path.join("config-home");
     let model = path.join("model.llamafile");
     fs::write(&model, "model").unwrap();
-    let input = format!("{}\npt-BR\nandre/commit-ai\n", model.display());
+    let input = format!("4\n{}\npt-BR\nandre/commit-ai\n", model.display());
     let mut child = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
         .env("XDG_CONFIG_HOME", &config_home)
-        .arg("setup")
+        .args(["setup", "--local"])
         .current_dir(&path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -271,7 +271,7 @@ fn invalid_model_output_preserves_manual_commit_flow() {
     assert!(status.success());
     let result = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
         .env("XDG_CONFIG_HOME", &config_home)
-        .args(["setup", "--llamafile"])
+        .args(["setup", "--local", "--llamafile"])
         .arg(&model)
         .current_dir(&path)
         .output()
@@ -291,4 +291,311 @@ fn invalid_model_output_preserves_manual_commit_flow() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("generation failed"));
     assert_eq!(fs::read_to_string(&message).unwrap(), "");
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn setup_defaults_to_existing_global_hooks_outside_a_repository() {
+    let path = fixture();
+    let home = path.with_extension("home");
+    fs::create_dir(&home).unwrap();
+    let hooks = home.join("git-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("commit-msg"), "existing hook").unwrap();
+    let global_config = home.join("gitconfig");
+    let status = Command::new("git")
+        .args(["config", "--file"])
+        .arg(&global_config)
+        .arg("core.hooksPath")
+        .arg(&hooks)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let model = path.join("model.llamafile");
+    fs::write(&model, "model").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--llamafile"])
+        .arg(&model)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(hooks.join("prepare-commit-msg").exists());
+    assert_eq!(
+        fs::read_to_string(hooks.join("commit-msg")).unwrap(),
+        "existing hook"
+    );
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn global_setup_configures_git_and_preserves_repository_hooks() {
+    let path = fixture();
+    let home = path.with_extension("home-global");
+    fs::create_dir(&home).unwrap();
+    let global_config = home.join("gitconfig");
+    let model = home.join("model.llamafile");
+    fs::write(&model, "model").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--llamafile"])
+        .arg(&model)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let hooks = home.join("config/commit-ai/hooks");
+    assert!(hooks.join("prepare-commit-msg").exists());
+    assert!(hooks.join("post-commit").exists());
+    let repository_hook = path.join(".git/hooks/post-commit");
+    fs::write(&repository_hook, "#!/bin/sh\nprintf delegated > \"$1\"\n").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&repository_hook)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let marker = path.join("delegated.txt");
+    let status = Command::new(hooks.join("post-commit"))
+        .arg(&marker)
+        .current_dir(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "delegated");
+    let value = Command::new("git")
+        .args(["config", "--file"])
+        .arg(&global_config)
+        .arg("--get")
+        .arg("core.hooksPath")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(value.stdout).unwrap().trim(),
+        hooks.to_str().unwrap()
+    );
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn local_setup_limits_generation_to_selected_repository() {
+    let path = fixture();
+    let other = fixture();
+    let home = path.with_extension("home-local");
+    fs::create_dir(&home).unwrap();
+    let hooks = home.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let global_config = home.join("gitconfig");
+    let status = Command::new("git")
+        .args(["config", "--file"])
+        .arg(&global_config)
+        .arg("core.hooksPath")
+        .arg(&hooks)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let model = home.join("model.llamafile");
+    fs::write(&model, "#!/bin/sh\nprintf 'feat: selected only\\n'").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&model)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--local", "--llamafile"])
+        .arg(&model)
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::write(other.join("greeting.txt"), "hello\n").unwrap();
+    git(&other, &["add", "greeting.txt"]);
+    let message = other.join("message.txt");
+    fs::write(&message, "").unwrap();
+    let result = Command::new(hooks.join("prepare-commit-msg"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .arg(&message)
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(fs::read_to_string(message).unwrap(), "");
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(other).unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn setup_can_target_repository_path_from_elsewhere() {
+    let path = fixture();
+    let home = path.with_extension("home-target");
+    fs::create_dir(&home).unwrap();
+    let hooks = home.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let global_config = home.join("gitconfig");
+    let status = Command::new("git")
+        .args(["config", "--file"])
+        .arg(&global_config)
+        .arg("core.hooksPath")
+        .arg(&hooks)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let model = home.join("model.llamafile");
+    fs::write(&model, "model").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--repository"])
+        .arg(&path)
+        .args(["--llamafile"])
+        .arg(&model)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(hooks.join("prepare-commit-msg").exists());
+    let config = fs::read_to_string(home.join("config/commit-ai/config")).unwrap();
+    assert!(config.contains(&format!("enabled_repo={}", path.display())));
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn setup_upgrades_its_previous_hook_without_touching_other_hooks() {
+    let path = fixture();
+    let home = path.with_extension("home-upgrade");
+    fs::create_dir(&home).unwrap();
+    let hooks = home.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let global_config = home.join("gitconfig");
+    let status = Command::new("git")
+        .args(["config", "--file"])
+        .arg(&global_config)
+        .arg("core.hooksPath")
+        .arg(&hooks)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let old_hook = hooks.join("prepare-commit-msg");
+    fs::write(
+        &old_hook,
+        format!(
+            "#!/bin/sh\nexec '{}' hook \"$@\"\n",
+            env!("CARGO_BIN_EXE_commit-ai")
+        ),
+    )
+    .unwrap();
+    fs::write(hooks.join("commit-msg"), "existing hook").unwrap();
+    let model = home.join("model.llamafile");
+    fs::write(&model, "model").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--llamafile"])
+        .arg(&model)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        fs::read_to_string(old_hook)
+            .unwrap()
+            .contains("hook \"$@\"")
+    );
+    assert_eq!(
+        fs::read_to_string(hooks.join("commit-msg")).unwrap(),
+        "existing hook"
+    );
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn global_setup_generates_message_during_real_git_commit() {
+    let path = fixture();
+    let home = path.with_extension("home-real-commit");
+    fs::create_dir(&home).unwrap();
+    let global_config = home.join("gitconfig");
+    let model = home.join("model.llamafile");
+    fs::write(&model, "#!/bin/sh\nprintf 'feat: add greeting\\n'").unwrap();
+    let status = Command::new("chmod")
+        .arg("+x")
+        .arg(&model)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let result = Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .args(["setup", "--llamafile"])
+        .arg(&model)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::write(path.join("greeting.txt"), "hello\n").unwrap();
+    git(&path, &["add", "greeting.txt"]);
+    let result = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+        ])
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GIT_CONFIG_GLOBAL", &global_config)
+        .env("GIT_EDITOR", "true")
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let message = Command::new("git")
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(message.stdout).unwrap().trim(),
+        "feat: add greeting"
+    );
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
 }

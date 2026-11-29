@@ -1,69 +1,79 @@
 # commit-ai
 
-Pequeno programa em Rust que sugere o assunto de um commit a partir do diff preparado no Git. A inferência roda localmente por meio do [llamafile da Mozilla AI](https://github.com/mozilla-ai/llamafile).
+`commit-ai` is a small Rust app that writes a suggested commit message from your staged changes. It runs locally with [Mozilla AI's llamafile](https://github.com/mozilla-ai/llamafile), so your diff stays on your computer.
 
-## Requisitos
+## Get started
 
-- Rust e Cargo para compilar.
-- Git e `curl` (para consultar releases no GitHub).
-- Um executável llamafile com modelo integrado. O [guia oficial](https://github.com/mozilla-ai/llamafile/blob/main/docs/quickstart.md) oferece o Qwen3.5 0.8B como opção pequena e pronta para uso. O arquivo do modelo é baixado separadamente e não faz parte deste repositório.
-
-O modelo de exemplo da Mozilla tem aproximadamente 1,77 GB. Para baixá-lo:
+You need Git and `curl`. If Rust is missing, the installer installs it through the [official rustup installer](https://rust-lang.github.io/rustup/installation/other) with the minimal profile.
 
 ```sh
-curl -L -o Qwen3.5-0.8B-Q8_0.llamafile https://huggingface.co/mozilla-ai/llamafile_0.10/resolve/main/Qwen3.5-0.8B-Q8_0.llamafile
-chmod +x Qwen3.5-0.8B-Q8_0.llamafile
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Glazastyy/commit-ai/main/install.sh | sh
 ```
 
-## Instalação
+The installer builds `commit-ai` from the repository's locked dependencies and starts setup in your terminal. Setup shows a model picker, downloads your choice, asks for a commit language, and installs the Git hook globally. You do not need to repeat setup in every repository.
+
+If you already have the source, run `cargo install --path .` from the project directory and then `commit-ai setup` from any directory. You can also inspect and run [install.sh](install.sh) directly.
+
+| Choice | Model | Download size |
+| --- | --- | ---: |
+| 1, default | Qwen3.5 0.8B | 1.2 GB |
+| 2 | Bonsai 1.7B | 292 MB |
+| 3 | Qwen3.5 2B | 2.9 GB |
+| 4 | Your own llamafile | No download |
+
+The downloads come from [Mozilla AI's model repository](https://huggingface.co/mozilla-ai/llamafile_0.10). `commit-ai` pins the model revision and verifies the file size and SHA-256 before using a download. Verified models are reused from `~/.local/share/commit-ai/models` or `$XDG_DATA_HOME/commit-ai/models`. Bonsai is the smallest option, but its aggressive quantization may produce less reliable messages.
+
+If Git already has a global `core.hooksPath`, setup adds `prepare-commit-msg` there and leaves the other hooks alone. Otherwise, it creates a global hooks directory and forwards other Git hook events to existing repository hooks. Setup will not overwrite an unrelated `prepare-commit-msg` hook.
+
+## Limit it to one repository
+
+Run this inside the repository:
 
 ```sh
-cargo install --path .
-cd /caminho/para/seu-repositorio
-commit-ai setup
+commit-ai setup --local
 ```
 
-O setup pergunta pelo caminho do modelo, idioma dos commits (`pt-BR`, `en` etc.) e repositório `OWNER/REPO` para consultar releases. O padrão é `Glazastyy/commit-ai`, que corresponde ao remoto deste projeto. Também instala `prepare-commit-msg` no diretório de hooks ativo. Se esse hook já existir, a instalação falha sem sobrescrevê-lo. Para instalar em vários repositórios, execute `setup` em cada um. A configuração fica em `~/.config/commit-ai/config` (ou em `$XDG_CONFIG_HOME/commit-ai/config`), compartilhada entre eles. Mantenha o binário e o modelo nos caminhos usados durante a instalação.
-
-O setup também aceita opções para uso sem perguntas:
+Or specify its path from anywhere:
 
 ```sh
-commit-ai setup --llamafile /caminho/para/modelo.llamafile --language pt-BR --github-repo usuario/commit-ai
+commit-ai setup --repository /path/to/repository
 ```
 
-## Uso
+Both options show the same model picker and limit message generation to the selected repository. For unattended setup, supply the model and language explicitly:
 
 ```sh
-git add arquivo.txt
+commit-ai setup --model qwen-0.8b --language en
+commit-ai setup --repository /path/to/repository --model bonsai-1.7b --language pt-BR
+commit-ai setup --llamafile /path/to/model.llamafile --language en
+```
+
+## Use it
+
+```sh
+git add file.txt
 git commit
 ```
 
-O hook preenche apenas mensagens vazias de commits comuns. Mensagens passadas com `-m`, templates preenchidos, merges, squashes e amends permanecem como estão. Você pode revisar e editar a sugestão no editor do Git antes de confirmar o commit. Em caso de falha do modelo, o hook informa o erro e deixa a mensagem para preenchimento manual.
-
-Para apenas visualizar uma sugestão, sem instalar o hook:
+The hook fills in an empty message for a regular commit. It leaves messages supplied with `-m`, filled templates, merges, squashes, and amends alone. You can review or edit the suggestion in Git's editor. If generation fails, the hook reports the error and leaves the message for you to write.
 
 ```sh
 commit-ai generate
-```
-
-Para alterar as preferências depois:
-
-```sh
 commit-ai config show
 commit-ai config set language pt-BR
-commit-ai config set model /caminho/para/outro-modelo.llamafile
-commit-ai config set github-repo usuario/commit-ai
+commit-ai config set model /path/to/another-model.llamafile
+commit-ai config set github-repo owner/repository
 commit-ai update check
 ```
 
-`update check` consulta o release estável mais recente no GitHub e informa se existe uma versão mais nova. Ele não substitui o executável automaticamente. O repositório configurado deve publicar releases com tags como `v0.2.0`. Sem release publicado, o comando informa o erro.
+Settings live in `~/.config/commit-ai/config` or `$XDG_CONFIG_HOME/commit-ai/config`. `update check` looks for the latest stable release in the configured GitHub repository, which defaults to `Glazastyy/commit-ai`. It reports available updates without installing them.
 
-O diff enviado ao modelo fica limitado a 48 KiB, a saída a 8 KiB, e a inferência a 120 segundos. Essas restrições impedem que um commit fique preso indefinidamente ou consuma memória sem limite. Nenhum diff é enviado para um serviço remoto pelo programa.
+The staged diff is limited to 48 KiB, model output to 8 KiB, and inference to 120 seconds. The app does not send diffs to a remote service.
 
-## Verificações
+## Check the project
 
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo build --release
 ```
