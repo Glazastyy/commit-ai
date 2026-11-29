@@ -231,6 +231,79 @@ fn checks_github_head_commit_with_configured_repository() {
 }
 
 #[test]
+fn updates_from_the_checked_github_commit() {
+    let path = fixture();
+    let config_home = path.join("config-home");
+    let model = path.join("model.llamafile");
+    fs::write(&model, "model").unwrap();
+    let setup = hooked(&mut Command::new(env!("CARGO_BIN_EXE_commit-ai")))
+        .env("XDG_CONFIG_HOME", &config_home)
+        .args(["setup", "--local", "--llamafile"])
+        .arg(&model)
+        .args(["--github-repo", "andre/commit-ai"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(setup.status.success());
+    let tools = path.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let git = tools.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\nprintf '0123456789abcdef0123456789abcdef01234567\\tHEAD\\n'",
+    )
+    .unwrap();
+    let cargo = tools.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TEST_CARGO_LOG\"\nexit \"${TEST_CARGO_EXIT:-0}\"",
+    )
+    .unwrap();
+    for binary in [&git, &cargo] {
+        assert!(
+            Command::new("chmod")
+                .arg("+x")
+                .arg(binary)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let current_path = std::env::var("PATH").unwrap();
+    let run = |exit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_commit-ai"))
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("TEST_CARGO_LOG", path.join("cargo-call.txt"))
+            .env("TEST_CARGO_EXIT", exit)
+            .env("PATH", format!("{}:{current_path}", tools.display()))
+            .arg("update")
+            .current_dir(&path)
+            .output()
+            .unwrap()
+    };
+    let result = run("0");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("0123456789abcdef0123456789abcdef01234567")
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("cargo-call.txt"))
+            .unwrap()
+            .trim(),
+        "install --git https://github.com/andre/commit-ai.git --rev 0123456789abcdef0123456789abcdef01234567 --locked --force"
+    );
+    let failed = run("7");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Cargo install failed"));
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn interactive_setup_accepts_model_language_and_repository() {
     let path = fixture();
     let config_home = path.join("config-home");

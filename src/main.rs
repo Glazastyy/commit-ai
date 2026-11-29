@@ -90,7 +90,7 @@ fn run() -> Result<()> {
         }
         _ => {
             eprintln!(
-                "Usage: commit-ai setup [--model ID | --llamafile PATH] [--language LOCALE] [--github-repo OWNER/REPO] [--local | --repository PATH] | config show | config set model|language|github-repo VALUE | update check | generate"
+                "Usage: commit-ai setup [--model ID | --llamafile PATH] [--language LOCALE] [--github-repo OWNER/REPO] [--local | --repository PATH] | config show | config set model|language|github-repo VALUE | update [check] | generate"
             );
             Err("invalid command".into())
         }
@@ -439,8 +439,8 @@ fn update_status(installed: &str, remote: &str) -> String {
 }
 
 fn update_command(args: &[String]) -> Result<()> {
-    if args != ["check"] {
-        return Err("expected update check".into());
+    if !args.is_empty() && args != ["check"] {
+        return Err("expected update or update check".into());
     }
     let repo = load_config()?
         .github_repo
@@ -452,7 +452,36 @@ fn update_command(args: &[String]) -> Result<()> {
     let output = run_limited(command, 1024, Duration::from_secs(15))?;
     let remote = parse_remote_head(&output)?;
     let installed = option_env!("COMMIT_AI_BUILD_COMMIT").unwrap_or("unknown");
-    println!("{}", update_status(installed, &remote));
+    if args == ["check"] || installed == remote {
+        println!("{}", update_status(installed, &remote));
+        return Ok(());
+    }
+    println!("Installing GitHub commit {remote} from {repo}...");
+    let mut command = Command::new("cargo");
+    command.args([
+        "install", "--git", &url, "--rev", &remote, "--locked", "--force",
+    ]);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    let mut child = command
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("unable to start Cargo: {error}"))?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Err(format!("Cargo install failed with status {status}").into());
+            }
+            break;
+        }
+        if start.elapsed() >= Duration::from_secs(900) {
+            child.kill()?;
+            child.wait()?;
+            return Err("Cargo install timed out after 15 minutes".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    println!("Installed commit {remote}");
     Ok(())
 }
 
